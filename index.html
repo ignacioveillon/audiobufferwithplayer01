@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Two Identical Kicks Offline</title>
+  <script src="https://unpkg.com/tone@next/build/Tone.js"></script>
+</head>
+<body>
+  <button id="render">Render & Download Two Kicks</button>
+
+  <script>
+    document.getElementById('render').addEventListener('click', async () => {
+      await Tone.start();
+
+      // ======================================================
+      // 1) Render raw kick with custom settings
+      // ======================================================
+      const rawKickBuffer = await Tone.Offline(async () => {
+        const kick = new Tone.MembraneSynth({
+          pitchDecay: 0.01,              // faster or slower pitch drop
+          octaves: 2,                     // affects pitch sweep
+          oscillator: { type: "sine" },   // sine, square, etc.
+          envelope: {
+            attack: 0.001,
+            decay: 0.5,
+            sustain: 0,
+            release: 0
+          }
+        }).toDestination();
+
+        kick.triggerAttackRelease("C1", "0.5", 0);
+      }, 1);
+
+      // ======================================================
+      // 2) Render multiple kicks using Player (same rawKickBuffer)
+      // ======================================================
+      const startDelay = 0.1; // seconds
+      const scheduledBuffer = await Tone.Offline(async () => {
+        const player = new Tone.Player(rawKickBuffer).toDestination();
+
+        // Schedule kicks spaced by quarter notes, all offset by startDelay
+        player.start(startDelay + Tone.Time("0:0:0")); // first kick
+        player.start(startDelay + Tone.Time("0:1:0")); // second kick
+        player.start(startDelay + Tone.Time("0:2:0")); // third kick
+      }, 4); // duration long enough for all kicks
+
+      // ======================================================
+      // 3) Apply continuous reverb to scheduled kicks
+      // ======================================================
+      const reverbBuffer = await Tone.Offline(async () => {
+        const reverb = new Tone.Reverb({ decay: 2, wet: 0.4 }).toDestination();
+        await reverb.generate(); // ensure impulse response is ready
+
+        const player = new Tone.Player(scheduledBuffer).connect(reverb);
+        player.start(0);
+      }, 5); // duration long enough to include reverb tail
+
+      // ======================================================
+      // 4) Convert Tone.Buffer to WAV Blob
+      // ======================================================
+      function toneBufferToWavBlob(tBuf) {
+        const channel = tBuf.toArray(0);
+        const sampleRate = tBuf.sampleRate;
+        const numFrames = channel.length;
+        const bytesPerSample = 2;
+        const dataSize = numFrames * bytesPerSample;
+        const buffer = new ArrayBuffer(44 + dataSize);
+        const view = new DataView(buffer);
+        let offset = 0;
+
+        const write = s => { 
+          for (let i = 0; i < s.length; i++) view.setUint8(offset++, s.charCodeAt(i)); 
+        };
+        const u16 = v => { view.setUint16(offset, v, true); offset += 2; };
+        const u32 = v => { view.setUint32(offset, v, true); offset += 4; };
+
+        write('RIFF'); u32(36 + dataSize); write('WAVE');
+        write('fmt '); u32(16); u16(1); u16(1);
+        u32(sampleRate); u32(sampleRate * bytesPerSample); u16(bytesPerSample); u16(16);
+        write('data'); u32(dataSize);
+
+        for (let i = 0; i < numFrames; i++, offset += 2) {
+          let s = Math.max(-1, Math.min(1, channel[i]));
+          view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+        }
+
+        return new Blob([view], { type:'audio/wav' });
+      }
+
+      // ======================================================
+      // 5) Download the resulting WAV file
+      // ======================================================
+      const wavBlob = toneBufferToWavBlob(reverbBuffer);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(wavBlob);
+      a.download = 'two-identical-kicks.wav';
+      a.click();
+    });
+  </script>
+</body>
+</html>
